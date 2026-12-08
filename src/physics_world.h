@@ -77,6 +77,9 @@ typedef struct b3TaskContext
 	// Collect per thread sensor continuous hit events.
 	b3Array( b3SensorHit ) sensorHits;
 
+	// Collect per thread solid continuous (CCD) hit events so fast bodies hitting thin surfaces report impacts.
+	b3Array( b3ContactHitEvent ) continuousHitEvents;
+
 	// Broad-phase pairs.
 	b3Array( uint64_t ) pairKeys;
 

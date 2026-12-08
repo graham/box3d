@@ -176,6 +176,7 @@ static void b3CreateWorkerContexts( b3World* world )
 	{
 		world->taskContexts.data[i].arena = b3CreateArena( 128 * 1024 );
 		b3Array_Reserve( world->taskContexts.data[i].sensorHits, 8 );
+		b3Array_Reserve( world->taskContexts.data[i].continuousHitEvents, 8 );
 		b3Array_Reserve( world->taskContexts.data[i].pairKeys, 64 );
 		world->taskContexts.data[i].contactStateBitSet = b3CreateBitSet( 1024 );
 		world->taskContexts.data[i].hitEventBitSet = b3CreateBitSet( 1024 );
@@ -194,6 +195,7 @@ static void b3DestroyWorkerContexts( b3World* world )
 	{
 		b3DestroyArena( &world->taskContexts.data[i].arena );
 		b3Array_Destroy( world->taskContexts.data[i].sensorHits );
+		b3Array_Destroy( world->taskContexts.data[i].continuousHitEvents );
 		b3Array_Destroy( world->taskContexts.data[i].pairKeys );
 		b3DestroyBitSet( &world->taskContexts.data[i].contactStateBitSet );
 		b3DestroyBitSet( &world->taskContexts.data[i].hitEventBitSet );
@@ -2988,6 +2990,7 @@ static uint64_t b3GetWorldByteCount( b3World* world, bool log )
 	{
 		b3TaskContext* taskContext = world->taskContexts.data + i;
 		taskContextBytes += b3Array_ByteCount( taskContext->sensorHits );
+		taskContextBytes += b3Array_ByteCount( taskContext->continuousHitEvents );
 		taskContextBytes += b3Array_ByteCount( taskContext->pairKeys );
 		taskContextBytes += b3GetBitSetBytes( &taskContext->contactStateBitSet );
 		taskContextBytes += b3GetBitSetBytes( &taskContext->jointStateBitSet );

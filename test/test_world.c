@@ -535,6 +535,78 @@ static int TestHitEvents( void )
 	return 0;
 }
 
+// A fast body stopped by continuous collision against a thin wall reports a hit event in the step
+// of impact, before any contact exists (the event's contact id is null). 1280 m/s is the cockpit's
+// world speed cap: at 60 Hz the sphere moves 21 m a step, far more than the 0.1 m wall.
+static int TestContinuousHitEvent( void )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.hitEventThreshold = 1.0f;
+	worldDef.maximumLinearSpeed = 1280.0f;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World_EnableContinuous( worldId, true );
+
+	// Thin static wall, near face at x = 0.05
+	b3BodyDef bodyDef = b3DefaultBodyDef();
+	bodyDef.type = b3_staticBody;
+	b3BodyId wallId = b3CreateBody( worldId, &bodyDef );
+	b3BoxHull wallBox = b3MakeBoxHull( 0.05f, 5.0f, 5.0f );
+	b3ShapeDef shapeDef = b3DefaultShapeDef();
+	shapeDef.baseMaterial.userMaterialId = 3;
+	b3ShapeId wallShapeId = b3CreateHullShape( wallId, &shapeDef, &wallBox.base );
+
+	// Fast sphere fired at the wall; only the sphere asks for hit events
+	bodyDef = b3DefaultBodyDef();
+	bodyDef.type = b3_dynamicBody;
+	bodyDef.gravityScale = 0.0f;
+	bodyDef.position = (b3Pos){ 30.0f, 0.0f, 0.0f };
+	bodyDef.linearVelocity = (b3Vec3){ -1280.0f, 0.0f, 0.0f };
+	b3BodyId ballId = b3CreateBody( worldId, &bodyDef );
+	shapeDef = b3DefaultShapeDef();
+	shapeDef.density = 1.0f;
+	shapeDef.enableHitEvents = true;
+	shapeDef.baseMaterial.userMaterialId = 7;
+	b3Sphere sphere = { { 0.0f, 0.0f, 0.0f }, 0.25f };
+	b3ShapeId ballShapeId = b3CreateSphereShape( ballId, &shapeDef, &sphere );
+
+	int continuousHitCount = 0;
+	float capturedSpeed = 0.0f;
+	b3ContactHitEvent captured = { 0 };
+
+	for ( int step = 0; step < 4; ++step )
+	{
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		b3ContactEvents events = b3World_GetContactEvents( worldId );
+		for ( int i = 0; i < events.hitCount; ++i )
+		{
+			b3ContactHitEvent hit = events.hitEvents[i];
+			if ( B3_IS_NULL( hit.contactId ) )
+			{
+				continuousHitCount += 1;
+				capturedSpeed = hit.approachSpeed;
+				captured = hit;
+			}
+		}
+	}
+
+	b3Pos ballPos = b3Body_GetPosition( ballId );
+	b3DestroyWorld( worldId );
+
+	// Stopped on the near side, and the impact reported once
+	ENSURE( ballPos.x > 0.0f );
+	ENSURE( continuousHitCount == 1 );
+	ENSURE( capturedSpeed > 1000.0f );
+	ENSURE( B3_ID_EQUALS( captured.shapeIdA, wallShapeId ) );
+	ENSURE( B3_ID_EQUALS( captured.shapeIdB, ballShapeId ) );
+	ENSURE( captured.userMaterialIdA == 3 && captured.userMaterialIdB == 7 );
+	ENSURE_SMALL( captured.normal.y, 0.01f );
+	ENSURE_SMALL( captured.normal.z, 0.01f );
+	ENSURE( b3AbsFloat( (float)captured.point.x ) < 0.5f );
+
+	return 0;
+}
+
 // Hit-event material lookup must respect the compound child that participated in the
 // contact. Two children with distinct userMaterialIds at separated positions, dropped
 // sphere strikes one specifically. Without the fix, both children would report
@@ -2073,6 +2145,7 @@ int WorldTest( void )
 	RUN_SUBTEST( TestContinuousMoveEvent );
 	RUN_SUBTEST( TestContactEvents );
 	RUN_SUBTEST( TestHitEvents );
+	RUN_SUBTEST( TestContinuousHitEvent );
 	RUN_SUBTEST( TestCompoundHitEvents );
 	RUN_SUBTEST( TestCompoundContactMaterials );
 	RUN_SUBTEST( TestOverflowColorPile );

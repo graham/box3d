@@ -312,6 +312,12 @@ typedef struct b3ContinuousContext
 	float sensorFractions[B2_MAX_CONTINUOUS_SENSOR_HITS];
 	int sensorCount;
 
+	// The solid shape pair of the earliest accepted hit, for a continuous hit event
+	int hitShapeId;
+	int hitFastShapeId;
+	b3Vec3 hitPoint;
+	b3Vec3 hitNormal;
+
 	int distanceIterations;
 	int pushBackIterations;
 	int rootIterations;
@@ -432,6 +438,10 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 		if ( didHit )
 		{
 			continuousContext->fraction = output.fraction;
+			continuousContext->hitShapeId = shape->id;
+			continuousContext->hitFastShapeId = fastShape->id;
+			continuousContext->hitPoint = output.point;
+			continuousContext->hitNormal = output.normal;
 			continuousContext->distanceIterations = b3MaxInt( continuousContext->distanceIterations, output.distanceIterations );
 			continuousContext->pushBackIterations = b3MaxInt( continuousContext->pushBackIterations, output.pushBackIterations );
 			continuousContext->rootIterations = b3MaxInt( continuousContext->rootIterations, output.rootIterations );
@@ -504,6 +514,8 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 	context.base = base;
 	context.fastBodySim = fastBodySim;
 	context.fraction = 1.0f;
+	context.hitShapeId = B3_NULL_INDEX;
+	context.hitFastShapeId = B3_NULL_INDEX;
 
 	bool isBullet = ( fastBodySim->flags & b3_isBullet ) != 0;
 	float safetyFactor = fastBody->safetyFactor;
@@ -561,6 +573,37 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 
 	if ( context.fraction < 1.0f )
 	{
+		// A solid time of impact reports a hit event when either shape asks for hit events and the
+		// approach speed reaches the world threshold. The contact solver never sees this impact (the
+		// body is stopped at the surface before a contact exists), so without this a fast body striking
+		// a thin surface is silent.
+		if ( context.hitShapeId != B3_NULL_INDEX && context.hitFastShapeId != B3_NULL_INDEX )
+		{
+			b3Shape* hitShape = b3Array_Get( world->shapes, context.hitShapeId );
+			b3Shape* hitFastShape = b3Array_Get( world->shapes, context.hitFastShapeId );
+			if ( ( ( hitShape->flags | hitFastShape->flags ) & b3_enableHitEvents ) != 0 )
+			{
+				// Read before the time-loss gravity correction below changes the velocity
+				b3BodyState* hitBodyState = b3Array_Get( awakeSet->bodyStates, bodySimIndex );
+				float approachSpeed = b3AbsFloat( b3Dot( hitBodyState->linearVelocity, context.hitNormal ) );
+				if ( approachSpeed >= world->hitEventThreshold )
+				{
+					uint16_t worldId = world->worldId;
+					b3ContactHitEvent hitEvent = {
+						.shapeIdA = (b3ShapeId){ hitShape->id + 1, worldId, hitShape->generation },
+						.shapeIdB = (b3ShapeId){ hitFastShape->id + 1, worldId, hitFastShape->generation },
+						.contactId = b3_nullContactId,
+						.point = b3OffsetPos( base, context.hitPoint ),
+						.normal = context.hitNormal,
+						.approachSpeed = approachSpeed,
+						.userMaterialIdA = b3GetShapeUserMaterialId( hitShape, 0, 0 ),
+						.userMaterialIdB = b3GetShapeUserMaterialId( hitFastShape, 0, 0 ),
+					};
+					b3Array_Push( taskContext->continuousHitEvents, hitEvent );
+				}
+			}
+		}
+
 		// Handle time of impact event. The sweep is relative to the base, so re-add the base
 		// to return the advanced pose to world space.
 		b3Quat q = b3NLerp( sweep.q1, sweep.q2, context.fraction );
@@ -1897,6 +1940,7 @@ void b3BeginFinalize( b3World* world, b3StepContext* stepContext )
 	{
 		b3TaskContext* taskContext = world->taskContexts.data + i;
 		b3Array_Clear( taskContext->sensorHits );
+		b3Array_Clear( taskContext->continuousHitEvents );
 		b3SetBitCountAndClear( &taskContext->awakeIslandBitSet, awakeIslandCount );
 		taskContext->splitIslandId = B3_NULL_INDEX;
 		taskContext->splitSleepTime = 0.0f;
@@ -2197,6 +2241,38 @@ void b3EndBullets( b3World* world, b3StepContext* stepContext )
 	b3StackFree( &world->stack, stepContext->bulletBodies );
 	stepContext->bulletBodies = NULL;
 	b3AtomicStoreInt( &stepContext->bulletBodyCount, 0 );
+
+	// Append the continuous (CCD) hit events of regular fast bodies and bullets to the contact hit
+	// events. Workers collect them in a non-deterministic order, so they are sorted by the fast shape,
+	// then the struck shape (one event per fast body per step at most, so the sort is short).
+	{
+		int firstCcd = world->contactHitEvents.count;
+		for ( int i = 0; i < world->workerCount; ++i )
+		{
+			b3TaskContext* taskContext = world->taskContexts.data + i;
+			int ccdCount = taskContext->continuousHitEvents.count;
+			for ( int j = 0; j < ccdCount; ++j )
+			{
+				b3Array_Push( world->contactHitEvents, taskContext->continuousHitEvents.data[j] );
+			}
+		}
+
+		b3ContactHitEvent* events = world->contactHitEvents.data;
+		int eventCount = world->contactHitEvents.count;
+		for ( int i = firstCcd + 1; i < eventCount; ++i )
+		{
+			b3ContactHitEvent key = events[i];
+			int j = i - 1;
+			while ( j >= firstCcd && ( events[j].shapeIdB.index1 > key.shapeIdB.index1 ||
+									   ( events[j].shapeIdB.index1 == key.shapeIdB.index1 &&
+										 events[j].shapeIdA.index1 > key.shapeIdA.index1 ) ) )
+			{
+				events[j + 1] = events[j];
+				j -= 1;
+			}
+			events[j + 1] = key;
+		}
+	}
 
 	// Report sensor hits. This may include bullets sensor hits.
 	{
